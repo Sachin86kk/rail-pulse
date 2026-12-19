@@ -1,0 +1,13 @@
+{
+  "name": "rail-pulse",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "import": "node --max-old-space-size=1024 scripts/import-data.mjs",
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
