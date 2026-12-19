@@ -12,7 +12,7 @@ export async function tracks(lat,lon){
  lastTrackRequest=now;
  const work=(async()=>{try{
  const q='[out:json][timeout:15];way["railway"="rail"]('+(y-.035)+','+(x-.035)+','+(y+.035)+','+(x+.035)+');out geom;';
- const res=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','User-Agent':'RailPulse/0.4 (public railway map; small on-demand station windows)'},body:new URLSearchParams({data:q}),signal:AbortSignal.timeout(22000)});
+ const res=await fetch('https://overpass.private.coffee/api/interpreter',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','User-Agent':'RailPulse/0.4 (public railway map; small on-demand station windows)'},body:new URLSearchParams({data:q}),signal:AbortSignal.timeout(22000)});
  if(!res.ok)throw Error('Upstream '+res.status);
  const body=await res.json();const ways=(body.elements||[]).filter(e=>e.type==='way'&&Array.isArray(e.geometry)).slice(0,500).map(e=>e.geometry.slice(0,2500).filter(p=>Number.isFinite(p.lat)&&Number.isFinite(p.lon)).map(p=>[p.lon,p.lat])).filter(a=>a.length>1);
  const data={status:ways.length?'ok':'no_geometry',source:'OpenStreetMap contributors',license:'ODbL',center:[x,y],ways,observedAt:new Date().toISOString()};
