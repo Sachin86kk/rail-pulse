@@ -1,7 +1,7 @@
-// RailPulse provider adapters. No passenger location leaves the device.
+import { timingSafeEqual } from 'node:crypto';
 const trackCache=new Map(),pendingTracks=new Map(),liveCache=new Map();
 let lastTrackRequest=0;
-export function feedConfigured(){return Boolean(process.env.RAIL_LIVE_URL&&process.env.RAIL_LIVE_TOKEN);}
+export function feedConfigured(){return Boolean(process.env.RAILCORE_KEY);}
 export async function tracks(lat,lon){
  if(!Number.isFinite(lat)||!Number.isFinite(lon)||lat<6||lat>38||lon<67||lon>98)return {status:'invalid_station',ways:[]};
  // Fixed small, rounded geographic window; never fetch a full national extract from public Overpass.
@@ -19,18 +19,27 @@ export async function tracks(lat,lon){
  if(trackCache.size>=100)trackCache.delete(trackCache.keys().next().value);trackCache.set(key,{at:Date.now(),data});return data;
  }catch(e){return {status:'upstream_unavailable',ways:[]};}finally{pendingTracks.delete(key);}})();pendingTracks.set(key,work);return work;
 }
+let providerPending=false,lastProviderCall=0,dayBudget={day:'',count:0},monthBudget={month:'',count:0};
+export function authorizedTest(value){const expected=process.env.RAILPULSE_TEST_ACCESS;if(!expected||typeof value!=='string')return false;const a=Buffer.from(value),b=Buffer.from(expected);return a.length===b.length&&timingSafeEqual(a,b);}
 export async function live(number,date){
- if(!/^\d{5}$/.test(number)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)return {status:'invalid_request'};
- if(!feedConfigured())return {status:'not_configured',position:null,delayMinutes:null,reason:'Authorized live railway provider not connected'};
- const key=number+':'+date,old=liveCache.get(key);if(old&&Date.now()-old.at<30000)return old.data;
+ if(!/^\d{5}$/.test(number)||!(/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date))&&new Date(date).toISOString().slice(0,10)===date))return {status:'invalid_request'};
+ if(!feedConfigured())return {status:'not_configured',position:null};
+ const key=number+':'+date,old=liveCache.get(key);if(old&&Date.now()-old.at<60000)return {...old.data,cached:true};
+ const now=Date.now(),day=new Date(now+19800000).toISOString().slice(0,10),month=day.slice(0,7);
+ if(dayBudget.day!==day)dayBudget={day,count:0};if(monthBudget.month!==month)monthBudget={month,count:0};
+ if(dayBudget.count>=20||monthBudget.count>=400)return {status:'evaluation_limit'};
+ if(providerPending||now-lastProviderCall<3000)return {status:'retry_later'};
+ providerPending=true;lastProviderCall=now;dayBudget.count++;monthBudget.count++;
  try{
- let url=new URL(process.env.RAIL_LIVE_URL);if(url.protocol!=='https:')throw Error('HTTPS required');url.searchParams.set('trainNumber',number);url.searchParams.set('runDate',date);
- const r=await fetch(url,{headers:{Authorization:'Bearer '+process.env.RAIL_LIVE_TOKEN,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(7000)});if(!r.ok)throw Error('Provider error');let d=await r.json();
- if(String(d.trainNumber)!==number||d.runDate!==date)throw Error('Journey mismatch');
- let stamp=Date.parse(d.observedAt),age=Date.now()-stamp;if(!Number.isFinite(stamp)||age< -30000||age>300000)return {status:'stale',position:null,delayMinutes:null};
+ const url=new URL('https://ir.railcore.tech/v1/trains/'+number+'/live');url.searchParams.set('date',date);
+ const r=await fetch(url,{headers:{'X-RailCore-Key':process.env.RAILCORE_KEY,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(18000)});
+ if(!r.ok){const status=({401:'provider_auth_failed',403:'provider_scope_denied',404:'no_run',429:'provider_quota_or_rate_limit',503:'provider_unavailable'})[r.status]||'provider_error';return {status,httpStatus:r.status};}
+ const body=await r.json(),d=body.data;if(body.success!==true||!d||String(d.train_number)!==number||d.journey_date!==date)return {status:'provider_response_mismatch'};
+ const stamp=Date.parse(d.last_reported_at||d.freshness?.last_reported_at||''),age=Number.isFinite(stamp)?Math.max(0,(Date.now()-stamp)/1000):null;
  const coord=typeof d.latitude==='number'&&typeof d.longitude==='number'&&d.latitude>=6&&d.latitude<=38&&d.longitude>=67&&d.longitude<=98;
- const delay=typeof d.delayMinutes==='number'&&Number.isFinite(d.delayMinutes)&&Math.abs(d.delayMinutes)<=1440?d.delayMinutes:null;
- const data={status:'reported',source:'Configured railway data provider',observedAt:new Date(stamp).toISOString(),position:coord?{latitude:d.latitude,longitude:d.longitude,accuracyMeters:typeof d.accuracyMeters==='number'&&d.accuracyMeters>=0?d.accuracyMeters:null,speedKmph:typeof d.speedKmph==='number'&&d.speedKmph>=0&&d.speedKmph<=250?d.speedKmph:null}:null,delayMinutes:delay,estimate:delay==null?null:{method:'carry-forward observed delay',delayMinutes:delay,confidence:'unvalidated baseline; not ML',note:'Future delays may change'}};
- if(liveCache.size>=500)liveCache.delete(liveCache.keys().next().value);liveCache.set(key,{at:Date.now(),data});return data;
- }catch(e){return {status:'provider_unavailable',position:null,delayMinutes:null};}
+ const delay=typeof d.delay_minutes==='number'&&Number.isFinite(d.delay_minutes)?d.delay_minutes:null;
+ const speed=(d.speed_basis==='estimated'||d.speed_basis==='stationary')&&typeof d.speed_kmph==='number'&&d.speed_kmph>=0&&d.speed_kmph<=250?d.speed_kmph:null;
+ const data={status:'reported',source:'RailCore',journeyDate:d.journey_date,trainStatus:String(d.status||'UNKNOWN'),statusText:String(d.status_text||d.status||'Status unavailable').slice(0,300),currentStation:d.current_station_name||d.current_station_code||null,nextStation:d.approaching_station_name||d.next_stop?.station_name||d.next_station_code||null,observedAt:Number.isFinite(stamp)?new Date(stamp).toISOString():null,fetchedAt:new Date().toISOString(),reportAgeSeconds:age,freshness:d.freshness?.state||null,confidence:d.confidence||null,position:coord&&age!==null&&age<=900?{latitude:d.latitude,longitude:d.longitude,speedKmph:speed,speedBasis:d.speed_basis||null}:null,delayMinutes:delay,eta:d.eta_destination_at||null,estimate:delay==null?null:{delayMinutes:delay,method:'last reported delay'},cancellation:d.cancellation?.status||null};
+ if(liveCache.size>=200)liveCache.delete(liveCache.keys().next().value);liveCache.set(key,{at:Date.now(),data});return data;
+ }catch(e){return {status:'provider_unavailable'};}finally{providerPending=false;}
 }
