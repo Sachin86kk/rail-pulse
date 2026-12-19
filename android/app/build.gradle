@@ -1,0 +1,5 @@
+plugins { id 'com.android.application' }
+android { namespace 'in.railpulse.offline'; compileSdk 35
+ defaultConfig { applicationId 'in.railpulse.offline'; minSdk 26; targetSdk 35; versionCode 1; versionName '0.4.0' }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
