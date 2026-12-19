@@ -7,7 +7,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=import /app/data ./data
 COPY public ./public
-COPY server.mjs package.json ./
+COPY server.mjs tracking.mjs package.json ./
 USER node
 EXPOSE 8080
 CMD ["node","server.mjs"]
